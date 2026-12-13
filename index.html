@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LFR console</title>
+<!-- Robot console over Web Serial (Chrome / Edge; open this file directly). Close pio device monitor first. -->
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; background: #15181d; color: #dde3ea; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; background: #1e232a; }
+  h1 { font-size: 16px; margin: 0 12px 0 0; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 16px; }
+  section { background: #1e232a; border-radius: 8px; padding: 12px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b96a3; margin: 0 0 10px; }
+  button { font: inherit; padding: 8px 14px; border: 0; border-radius: 6px; background: #2f3742; color: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: #3b4552; }
+  button:disabled { opacity: .4; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #5aa9ff; outline-offset: 1px; }
+  .go { background: #2e6b3f; } .go:hover:not(:disabled) { background: #378049; }
+  .stop { background: #8a2f2f; } .stop:hover:not(:disabled) { background: #a03838; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #state { margin-left: auto; color: #8b96a3; }
+  #sensors { display: flex; gap: 6px; justify-content: center; margin: 14px 0 6px; }
+  .s { width: 34px; text-align: center; font-size: 11px; color: #8b96a3; }
+  .s div { width: 26px; height: 26px; margin: 0 auto 4px; border-radius: 50%; background: #2f3742; border: 2px solid #3b4552; }
+  .s.on div { background: #111; border-color: #f5c542; box-shadow: 0 0 8px #f5c54288; }
+  #track { position: relative; height: 18px; background: #2a3039; border-radius: 9px; margin: 10px 4px; }
+  #mark { position: absolute; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #5aa9ff; transform: translateX(-50%); left: 50%; }
+  .bars { display: grid; grid-template-columns: 40px 1fr 60px; gap: 6px 8px; align-items: center; }
+  .bar { height: 10px; background: #2a3039; border-radius: 5px; position: relative; }
+  .bar span { position: absolute; top: 0; bottom: 0; background: #5aa9ff; border-radius: 5px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 3px 4px; }
+  td input { width: 90px; font: inherit; background: #15181d; color: inherit; border: 1px solid #3b4552; border-radius: 4px; padding: 3px 6px; }
+  td input.changed { border-color: #f5c542; }
+  #log { grid-column: 1 / -1; }
+  pre { height: 260px; overflow: auto; margin: 0 0 8px; background: #111418; padding: 8px; border-radius: 6px; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  #cmd { flex: 1; font: inherit; background: #15181d; color: inherit; border: 1px solid #3b4552; border-radius: 6px; padding: 7px 10px; }
+  .muted { color: #8b96a3; font-size: 12px; }
+  #mode { font-weight: 600; }
+  .t { display: grid; grid-template-columns: 150px 32px 1fr 32px 70px; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .t button { padding: 4px 0; }
+  .t input[type=number] { width: 62px; font: inherit; background: #15181d; color: inherit; border: 1px solid #3b4552; border-radius: 4px; padding: 3px 4px; }
+  .t small { display: block; color: #8b96a3; font-size: 11px; }
+  .grp { color: #8b96a3; font-size: 12px; margin: 10px 0 4px; }
+  @media (max-width: 800px) {  /* phone: one column, bigger touch targets */
+    main { grid-template-columns: 1fr; padding: 8px; }
+    button { padding: 12px 16px; }
+    .t { grid-template-columns: 1fr 44px 44px 70px; }
+    .t input[type=range] { grid-column: 1 / -1; grid-row: 2; }
+    .s { width: 24px; } .s div { width: 20px; height: 20px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>LFR console</h1>
+  <button id="connect">Connect</button>
+  <button id="usb">USB cable (phone)</button>
+  <span id="state">not connected</span>
+</header>
+<main>
+  <section>
+    <h2>Calibration</h2>
+    <p class="muted">Follow the steps printed in the log, then press Next for each stage (same as ENTER).</p>
+    <div class="row"><button id="enter" disabled>Next step (ENTER)</button></div>
+    <h2 style="margin-top:16px">Run</h2>
+    <p>Robot menu: <span id="mode">–</span></p>
+    <div class="row">
+      <button class="go" data-cmd="basic" disabled>Basic run (PID)</button>
+      <button class="go" data-cmd="map" disabled>Map run</button>
+      <button class="go" data-cmd="fast" id="fast" disabled title="Do a map run first">Speed run</button>
+      <button class="stop" data-cmd="stop" disabled>Stop</button>
+    </div>
+    <p class="muted" id="mapinfo">No map yet: do a map run, stop it, then Speed run from the same start line.</p>
+    <div class="row"><button id="savetrack" disabled>Save last run (CSV for track.py)</button></div>
+  </section>
+
+  <section>
+    <h2>Sensors <span class="muted">(S1 = left, lit = line seen; updates when stopped)</span></h2>
+    <div id="sensors"></div>
+    <h2 style="margin-top:14px">During a run</h2>
+    <div class="muted">Line position <span id="posv">–</span></div>
+    <div id="track"><div id="mark"></div></div>
+    <div class="bars">
+      <span>vL</span><div class="bar"><span id="bl"></span></div><span id="vl">–</span>
+      <span>vR</span><div class="bar"><span id="br"></span></div><span id="vr">–</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Parameters</h2>
+    <div class="row" style="margin-bottom:8px">
+      <button id="get" disabled>Read</button>
+      <button id="save" disabled>Save to flash</button>
+      <span class="muted">Edit a value + Enter = set (RAM). Save keeps it after reset.</span>
+    </div>
+    <table id="params"></table>
+  </section>
+
+  <section>
+    <h2>PID tuning</h2>
+    <p class="muted">Press Read first. Changes go to the robot at once (also during a run); Save to flash keeps them.
+      Commands are ignored during calibration.</p>
+    <div id="tune"></div>
+  </section>
+
+  <section id="log">
+    <h2>Serial</h2>
+    <pre id="out"></pre>
+    <div class="row"><input id="cmd" placeholder="type a command (get, set kp 3, track ...) + Enter" disabled><button id="clear">Clear</button></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let write = null, buf = "", nSens = 0, half = 60, grab = null;
+const dec = new TextDecoder();
+
+function log(t) { const o = $("out"); o.textContent += t + "\n"; if (o.textContent.length > 60000) o.textContent = o.textContent.slice(-40000); o.scrollTop = o.scrollHeight; }
+async function send(t) { if (write) { await write(new TextEncoder().encode(t + "\r\n")); log("> " + t); } }
+
+function feed(text) {
+  buf += text;
+  let i;
+  while ((i = buf.search(/\r?\n/)) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1).replace(/^\n/, ""); if (line) onLine(line); }
+}
+function connected(w, how) {
+  write = w;
+  $("state").textContent = "connected (" + how + ")";
+  document.querySelectorAll("button:disabled, input:disabled").forEach(b => { if (b.id !== "fast") b.disabled = false; });
+  $("connect").disabled = $("usb").disabled = true;
+}
+function lost(e) {
+  if (e) log("! " + e.message);
+  $("state").textContent = "disconnected"; $("connect").disabled = $("usb").disabled = false; write = null;
+}
+
+$("connect").onclick = async () => {  // PC: USB adapter. Android: Bluetooth module (HC-05 / HC-06, standard SPP)
+  if (!("serial" in navigator)) return alert("No Web Serial here: on a phone use \"USB cable (phone)\". Needs Chrome or Edge; not iPhone.");
+  let port;
+  try {
+    port = await navigator.serial.requestPort({ allowedBluetoothServiceClassIds: ["00001101-0000-1000-8000-00805f9b34fb"] });
+    await port.open({ baudRate: 115200 });
+  } catch (e) { $("state").textContent = "connect failed: " + e.message; return; }
+  const w = port.writable.getWriter();
+  connected(b => w.write(b), "serial");
+  const reader = port.readable.getReader();
+  try { for (;;) { const { value, done } = await reader.read(); if (done) break; feed(dec.decode(value, { stream: true })); } }
+  catch (e) { return lost(e); }
+  lost();
+};
+
+/* Phone + OTG cable: Android Chrome has no wired Web Serial, so talk to the USB-serial chip over WebUSB.
+ * CH340 / CH341, CP210x, FTDI and CDC-ACM chips, 115200 8N1. ponytail: no PL2303, add its init if your adapter is one. */
+const USB_IDS = [{ vendorId: 0x1a86 }, { vendorId: 0x10c4 }, { vendorId: 0x0403 }, { classCode: 2 }];
+$("usb").onclick = async () => {
+  if (!("usb" in navigator)) return alert("No WebUSB: use Chrome on Android (not iPhone), opened from an https address.");
+  let d;
+  try {
+    d = await navigator.usb.requestDevice({ filters: USB_IDS });
+    await d.open();
+    if (!d.configuration) await d.selectConfiguration(1);
+    const out = (req, value, index = 0, data) => d.controlTransferOut({ requestType: "vendor", recipient: "device", request: req, value, index }, data);
+    let ifc = d.configuration.interfaces.find(i => i.alternate.interfaceClass === 0xff) || d.configuration.interfaces[0], ftdi = false;
+    if (d.vendorId === 0x1a86) {  // CH340: init + 115200 (values from usb-serial-for-android)
+      await d.claimInterface(ifc.interfaceNumber);
+      await d.controlTransferIn({ requestType: "vendor", recipient: "device", request: 0x5f, value: 0, index: 0 }, 2);
+      await out(0xa1, 0, 0);
+      await out(0x9a, 0x1312, 0xcc03); await out(0x9a, 0x0f2c, 0x0008);
+      await out(0x9a, 0x2518, 0x00c3);
+      await out(0xa1, 0x501f, 0xd90a);
+      await out(0x9a, 0x1312, 0xcc03); await out(0x9a, 0x0f2c, 0x0008);
+      await out(0xa4, 0xff, 0);
+    } else if (d.vendorId === 0x10c4) {  // CP210x
+      await d.claimInterface(ifc.interfaceNumber);
+      const o = (req, value, data) => d.controlTransferOut({ requestType: "vendor", recipient: "interface", request: req, value, index: ifc.interfaceNumber }, data);
+      await o(0x00, 1); await o(0x1e, 0, new Uint32Array([115200]).buffer); await o(0x03, 0x0800);
+    } else if (d.vendorId === 0x0403) {  // FTDI: 3 MHz / 26 = 115200, 8N1; reads start with 2 status bytes
+      await d.claimInterface(ifc.interfaceNumber);
+      await out(0, 0, 1); await out(3, 26, 1); await out(4, 8, 1);
+      ftdi = true;
+    } else {  // CDC-ACM: data interface = class 10
+      const comm = d.configuration.interfaces.find(i => i.alternate.interfaceClass === 2);
+      ifc = d.configuration.interfaces.find(i => i.alternate.interfaceClass === 10);
+      await d.claimInterface(comm.interfaceNumber); await d.claimInterface(ifc.interfaceNumber);
+      const lc = new DataView(new ArrayBuffer(7)); lc.setUint32(0, 115200, true); lc.setUint8(6, 8);
+      const c = (req, value, data) => d.controlTransferOut({ requestType: "class", recipient: "interface", request: req, value, index: comm.interfaceNumber }, data);
+      await c(0x20, 0, lc.buffer); await c(0x22, 3);
+    }
+    const eps = ifc.alternate.endpoints, epIn = eps.find(e => e.direction === "in" && e.type === "bulk"), epOut = eps.find(e => e.direction === "out" && e.type === "bulk");
+    connected(b => d.transferOut(epOut.endpointNumber, b), "USB " + (d.productName || "adapter"));
+    for (;;) {
+      const r = await d.transferIn(epIn.endpointNumber, epIn.packetSize);
+      let b = new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
+      if (ftdi) b = b.filter((_, i) => i % epIn.packetSize >= 2);
+      if (b.length) feed(dec.decode(b, { stream: true }));
+    }
+  } catch (e) { if (write) lost(e); else $("state").textContent = "USB connect failed: " + e.message; }
+};
+
+function onLine(l) {
+  if (grab) {  // collecting "get" then "track" for the CSV
+    if (l === "end") { if (grab.step === "get") { grab.step = "track"; send("track"); } else finishTrack(); }
+    else if (l.startsWith("err")) { log(l); grab = null; }
+    else grab.lines.push(grab.step === "get" ? "# " + l : l);
+    if (grab && grab.step === "get") paramLine(l);
+    return;
+  }
+  log(l);
+  let m;
+  if ((m = l.match(/^sensors S1\.\.S(\d+) ([01]+)/))) showSensors(m[2]);
+  else if ((m = l.match(/^pos (-?\d+) mm\s+vL (-?\d+) vR (-?\d+)/))) showRun(+m[1], +m[2], +m[3]);
+  else if ((m = l.match(/^mode (.+)/))) $("mode").textContent = m[1];
+  else if ((m = l.match(/^(\d) (Map|Speed|Basic) run: start/))) $("mode").textContent = l.split(":")[0];
+  else if (l.startsWith("speed run ready")) { $("fast").disabled = false; $("mapinfo").textContent = "Map ready: Speed run from the same start line."; }
+  else if (l.startsWith("map:")) $("mapinfo").textContent = l;
+  else if (l.startsWith("== robot")) { $("fast").disabled = true; $("mapinfo").textContent = "Robot reset: map lost, do a map run."; }
+  else paramLine(l);
+}
+
+function showSensors(bits) {
+  if (bits.length !== nSens) {
+    nSens = bits.length; half = nSens === 5 ? 30 : 60;
+    $("sensors").innerHTML = [...bits].map((_, i) => `<div class="s"><div></div>S${i + 1}</div>`).join("");
+  }
+  [...bits].forEach((b, i) => $("sensors").children[i].classList.toggle("on", b === "1"));
+}
+
+function showRun(pos, vl, vr) {
+  $("posv").textContent = pos + " mm";
+  $("mark").style.left = (50 + Math.max(-50, Math.min(50, pos / half * 50))) + "%";
+  for (const [id, v] of [["l", vl], ["r", vr]]) {
+    const w = Math.min(50, Math.abs(v) / 1000 * 50), s = $("b" + id).style;
+    s.left = (v >= 0 ? 50 : 50 - w) + "%"; s.width = w + "%";
+    $("v" + id).textContent = v;
+  }
+}
+
+function paramLine(l) {  // "name 1.234" or "ok name 1.234"
+  const m = l.match(/^(?:ok )?([a-z_]+) (-?\d+\.\d+)$/);
+  if (!m) return;
+  let inp = $("p_" + m[1]);
+  if (!inp) {
+    const tr = $("params").insertRow();
+    tr.insertCell().textContent = m[1];
+    inp = document.createElement("input"); inp.id = "p_" + m[1];
+    inp.onkeydown = e => { if (e.key === "Enter") send(`set ${m[1]} ${inp.value}`); };
+    inp.oninput = () => inp.classList.add("changed");
+    tr.insertCell().appendChild(inp);
+  }
+  inp.value = m[2]; inp.classList.remove("changed");
+  const t = $("t_" + m[1]);
+  if (t) { t.value = +m[2]; $("tn_" + m[1]).value = +m[2]; }
+}
+
+// name, label, hint, min, max, step
+const TUNE = [
+  ["Line PID"],
+  ["kp", "kp", "steering per mm off the line", 0, 10, 0.1],
+  ["kd", "kd", "damping: more = less weaving", 0, 2, 0.05],
+  ["v_base", "v_base", "speed, mm/s (map run speed too)", 50, 800, 10],
+  ["slow_mm", "slow_mm", "slow down off-centre: less = slower", 5, 100, 1],
+  ["centre_mm", "centre_mm", "dead zone around centre", 0, 15, 0.5],
+  ["v_pivot", "v_pivot", "spin speed when the line is lost", 50, 400, 10],
+  ["gap_mm", "gap_mm", "straight on across line gaps (0 = off)", 0, 400, 10],
+  ["Wheel speed PI"],
+  ["spd_kp", "spd_kp", "", 0, 30, 0.5],
+  ["spd_ki", "spd_ki", "", 0, 100, 1],
+  ["Speed run"],
+  ["v_top", "v_top", "top speed on straights, mm/s", 100, 1500, 10],
+  ["a_lat", "a_lat", "corner grip: more = faster curves", 200, 6000, 50],
+  ["a_acc", "a_acc", "acceleration, mm/s²", 200, 4000, 50],
+  ["a_dec", "a_dec", "braking, mm/s²", 200, 4000, 50],
+];
+const timers = {};
+function tuneSet(name, v) {
+  $("t_" + name).value = v; $("tn_" + name).value = v;
+  clearTimeout(timers[name]);
+  timers[name] = setTimeout(() => send(`set ${name} ${+(+v).toFixed(3)}`), 250);  // slider drag: one set after it settles
+}
+$("tune").innerHTML = TUNE.map(([n, l, h, lo, hi, st]) => l === undefined ? `<div class="grp">${n}</div>` :
+  `<div class="t"><label for="t_${n}">${l}<small>${h}</small></label>
+   <button data-d="-${st}" data-n="${n}" aria-label="decrease ${l}">−</button>
+   <input type="range" id="t_${n}" min="${lo}" max="${hi}" step="${st}">
+   <button data-d="${st}" data-n="${n}" aria-label="increase ${l}">+</button>
+   <input type="number" id="tn_${n}" step="${st}" aria-label="${l} value"></div>`).join("");
+document.querySelectorAll(".t button").forEach(b => b.onclick = () => {
+  const n = b.dataset.n, v = (+$("tn_" + n).value || 0) + +b.dataset.d;
+  tuneSet(n, Math.round(v * 1000) / 1000);
+});
+document.querySelectorAll(".t input").forEach(i => i.onchange = i.oninput = () => tuneSet(i.id.replace(/^tn?_/, ""), i.value));
+
+function finishTrack() {
+  const name = `run_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([grab.lines.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = name; a.click();
+  log(`saved ${name} (${grab.lines.length} lines): python tools/track.py ${name}`);
+  grab = null;
+}
+
+document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => send(b.dataset.cmd));
+$("enter").onclick = () => send("");
+$("get").onclick = () => send("get");
+$("save").onclick = () => send("save");
+$("savetrack").onclick = () => { grab = { step: "get", lines: [] }; send("get"); };
+$("clear").onclick = () => $("out").textContent = "";
+$("cmd").onkeydown = e => { if (e.key === "Enter") { send(e.target.value); e.target.value = ""; } };
+showSensors("0".repeat(11));
+</script>
+</body>
+</html>
